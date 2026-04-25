@@ -3,7 +3,7 @@
  * @description     
  * @author          nicewang <wangxiaonannice@gmail.com>
  * @createTime      2026-03-25
- * @lastModified    2026-03-25
+ * @lastModified    2026-04-26
  * Copyright © Xiaonan (Nice) Wang. All rights reserved
 """
 
@@ -37,6 +37,7 @@ WAYPOINTS = TrajectoryUtils.get_square_climbing_waypoints()
 # ------------------------------------------------------------
 # 1.2 Environment Initialization
 # ------------------------------------------------------------
+# ToDo: check
 # [FIX]: Reverted to CtrlAviary to avoid VelocityAviary's internal PID conflicts
 env = CtrlAviary(
     drone_model=DroneModel.CF2X,
