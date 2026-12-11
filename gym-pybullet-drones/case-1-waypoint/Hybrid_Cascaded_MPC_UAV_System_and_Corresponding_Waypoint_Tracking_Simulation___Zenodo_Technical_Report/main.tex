@@ -1,0 +1,158 @@
+\documentclass{article}
+
+% Pass 'final' to the neurips_2023 package to remove line numbers if needed
+\usepackage[final]{neurips_2023}
+
+\usepackage{graphicx}
+
+\usepackage{enumitem}
+
+% \usepackage{placeins}
+
+\usepackage{amsmath}
+\usepackage{amsfonts}
+\usepackage{bm}
+
+\usepackage[utf8]{inputenc} % allow utf-8 input
+\usepackage[T1]{fontenc}    % use 8-bit T1 fonts
+\usepackage{hyperref}       % hyperlinks
+\usepackage{url}            % simple URL typesetting
+\usepackage{booktabs}       % professional-quality tables
+\usepackage{amsfonts}       % blackboard math symbols
+\usepackage{nicefrac}       % compact symbols for 1/2, etc.
+\usepackage{microtype}      % microtypography
+\usepackage{xcolor}         % colors
+
+\usepackage{hyperref}
+\usepackage{cleveref}
+
+\title{Hybrid Cascaded MPC UAV System and Corresponding Waypoint Tracking Simulation}
+
+\author{
+  Xiaonan (Nice) Wang \thanks{wangxiaonannice@gmail.com} \\
+}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+This technical report presents a hybrid cascaded Model Predictive Control (MPC) framework for three-dimensional unmanned aerial vehicle (UAV) sequential waypoint tracking. Building upon our prior PID-based hybrid automaton analysis, we introduce a high-level discrete-time kinematic MPC trajectory planner coupled with a low-level continuous-time PID attitude and position tracking loop. By formulating the closed-loop system within the hybrid dynamical systems formalism, we characterize the coupled continuous flow dynamics, discrete waypoint switching jumps, and receding horizon virtual target generation, followed by closed-loop simulation validation in PyBullet.
+\end{abstract}
+
+\section{Introduction}
+
+Sequential waypoint navigation for quadrotor unmanned aerial vehicles (UAVs) requires seamlessly bridging continuous flight dynamics with discrete mission-level mode switching. In our previous technical report \cite{wang2026pid}, we formulated a purely PID-based hybrid automaton model for a 3D square climbing waypoint tracking task and analyzed its transient tracking behavior. While direct PID setpoint switching provides a simple baseline, abrupt step changes in target coordinates can induce aggressive attitude oscillations and overshoot during mode transitions.
+
+To achieve smooth trajectory generation under input velocity constraints, Model Predictive Control (MPC) \cite{rawlings2017model} and hybrid MPC frameworks \cite{Sanfelice2021} offer a principled optimization-based solution. In this report, we extend our prior hybrid UAV architecture \cite{wang2026pid} into a cascaded hybrid MPC-PID control scheme. Specifically, a high-level discrete-time MPC planner \cite{wang2026mpc} generates a smoothly evolving virtual target, which is tracked by the underlying continuous-time PID loop within the PyBullet simulation environment \cite{panerati2021learning}.
+
+\section{Mathematical Formulation of Cascaded Hybrid MPC System}
+
+We formulate cascaded hybrid UAV system as: a high-level Model Predictive Controller (MPC) acts as a kinematic trajectory generator to produce a continuously moving virtual target, which is subsequently tracked by a low-level PID controller.
+
+\subsection{Hybrid State Space}
+The overall system encompasses continuous physical states, the virtual target state from the MPC, and discrete logic states. 
+\begin{itemize}
+    \item \textbf{Continuous Physical States:} Position $p \in \mathbb{R}^3$, velocity $v \in \mathbb{R}^3$, orientation $\Theta \in \mathbb{R}^3$, and angular velocity $\omega \in \mathbb{R}^3$.
+    \item \textbf{Continuous Virtual State:} Virtual target position $p_v \in \mathbb{R}^3$ driven by the MPC.
+    \item \textbf{Discrete State:} The index of the current waypoint target $q \in \mathcal{Q} = \{0, 1, 2, ..., N\}$.
+\end{itemize}
+The complete hybrid state vector $\chi$ is defined as:
+\begin{equation}
+    \chi = \begin{bmatrix} p \\ v \\ \Theta \\ \omega \\ p_v \\ q \end{bmatrix} \in \mathbb{R}^{15} \times \mathcal{Q}
+\end{equation}
+
+\subsection{High-Level Kinematic Model Predictive Control (Discrete)}
+To prevent aggressive attitude oscillations, the MPC solves a finite-horizon Optimal Control Problem at discrete control intervals $k$ to smoothly advance the virtual target $p_v$ towards the absolute waypoint $W_q$.
+
+The discrete-time linear prediction model for the virtual target is formulated as:
+\begin{equation}
+    p_v(k+1) = A p_v(k) + B u_{mpc}(k)
+\end{equation}
+where $A = I_{3 \times 3}$, $B = I_{3 \times 3} \Delta t$, and $u_{mpc} \in \mathbb{R}^3$ is the virtual velocity command.
+
+At each step $k$, the MPC minimizes the following quadratic cost function over a prediction horizon $H_p$:
+\begin{equation}
+    \min_{U_{mpc}} \sum_{i=0}^{H_p-1} \left( \| p_v(k+i) - W_q \|_Q^2 + \| u_{mpc}(k+i) \|_R^2 \right)
+\end{equation}
+Subject to box constraints on the input velocity:
+\begin{equation}
+    u_{min} \le u_{mpc}(k+i) \le u_{max}, \quad \forall i \in \{0, ..., H_p-1\}
+\end{equation}
+where $Q$ and $R$ are positive definite weight matrices penalizing tracking error and control effort, respectively. The first element of the optimal sequence $u_{mpc}^*(k)$ is applied to update the virtual target.
+
+\subsection{Low-Level Continuous Dynamics (Flow Map $f$)}
+Between discrete waypoint transitions, the system undergoes continuous-time physical evolution governed by the flow set $C$ and flow map $f(\chi)$. 
+
+The flow set dictates that continuous flight is maintained as long as the UAV has not reached the tolerance radius $\epsilon$ of the current waypoint, or it is at the final waypoint:
+\begin{equation}
+    C = \left\{ \chi \in \mathbb{R}^{15} \times \mathcal{Q} \ \Big| \ \|p - W_q\| \ge \epsilon \ \lor \ q = N \right\}
+\end{equation}
+
+Within $C$, the continuous dynamics are decoupled into translational and rotational components to match the state dimensions:
+\begin{equation}
+    \dot{\chi} = f(\chi) = \begin{bmatrix} 
+    \dot{p} \\ 
+    \dot{v} \\ 
+    \dot{\Theta} \\ 
+    \dot{\omega} \\
+    \dot{p}_v \\ 
+    \dot{q} 
+    \end{bmatrix} = \begin{bmatrix} 
+    v \\ 
+    \mathcal{F}_{trans}(p, v, \Theta, \omega, u_{pid}([p, v, \Theta, \omega], p_{v})) \\ 
+    W(\Theta)\omega \\
+    \mathcal{F}_{rot}(\Theta, \omega, u_{pid}) \\ 
+    u_{mpc}^*(t) \\ 
+    0 
+    \end{bmatrix}, \quad \chi \in C
+\end{equation}
+where $\mathcal{F}_{trans}$ represents the translational dynamics (acceleration bounded by thrust and gravity), and $\mathcal{F}_{rot}$ governs the rotational kinematics and attitude dynamics, both controlled by the PID loop.
+
+It is worth noting that the evolution of the virtual target, denoted as $\dot{p}_v = u_{mpc}^*(t)$, is formulated in continuous-time (Newton's notation) to close the theoretical hybrid system flow map. In the actual digital simulation environment, this continuous derivative is realized through first-order Euler numerical integration at each control timestep $\Delta t$:
+\begin{equation}
+    p_v(k+1) = p_v(k) + u_{mpc}^*(k) \Delta t
+\end{equation}
+This discrete algebraic update seamlessly bridges the low-frequency optimal velocity commands generated by the discrete MPC solver with the high-frequency continuous physical tracking executed by the underlying PID controller.
+
+\subsection{Low-Level Discrete Event Transitions (Jump Map $g$)}
+The discrete transitions (waypoint switching) are triggered strictly when the physical position $p$ enters the $\epsilon$-neighborhood of the current target $W_q$. The jump set $D$ is defined as:
+\begin{equation}
+    D = \left\{ \chi \in \mathbb{R}^{15} \times \mathcal{Q} \ \Big| \ \|p - W_q\| < \epsilon \ \land \ q < N \right\}
+\end{equation}
+
+Upon intersecting $D$, the system state undergoes an instantaneous jump defined by the map $g(\chi)$. Physical states remain continuous, while the discrete target index advances:
+\begin{equation}
+    \chi^+ = g(\chi) = \begin{bmatrix} p \\ v \\ \Theta \\ \omega \\ p_v \\ q + 1 \end{bmatrix}, \quad \chi \in D
+\end{equation}
+
+\subsection{Overall Hybrid Automaton}
+Combining the flow and jump components, the overall cascaded system is written as the hybrid automaton $\mathcal{H}$:
+\begin{equation}
+    \mathcal{H} : \begin{cases} 
+    \dot{\chi} = f(\chi), & \chi \in C \\ 
+    \chi^+ = g(\chi), & \chi \in D 
+    \end{cases}
+\end{equation}
+
+\section{Simulation: Waypoint Tracking}
+
+\begin{figure}[tb]
+  \centering
+  \includegraphics[width=0.95\textwidth]{fig/state_pylib.png}
+  \caption{Waypoint Tracking Simulation: State Plot}
+  \label{fig:state_pylib}
+\end{figure}
+
+\begin{figure}[tb]
+  \centering
+  \includegraphics[width=0.95\textwidth]{fig/traj_pylib.png}
+  \caption{Waypoint Tracking Simulation: Trajectory Plot}
+  \label{fig:traj_pylib}
+\end{figure}
+
+To validate the effectiveness of the proposed cascaded hybrid MPC-PID architecture, numerical simulations are conducted in the PyBullet physics engine \cite{coumans2021pybullet} using a quadrotor UAV model. Consistent with our previous work \cite{wang2026pid}, the UAV is tasked with executing a 3D square climbing waypoint tracking mission, where discrete mode transitions are triggered once the vehicle enters a predefined proximity threshold around each target waypoint.
+
+\bibliographystyle{abbrvnat}
+\bibliography{main}
+\end{document}
